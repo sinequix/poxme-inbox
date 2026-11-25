@@ -52,6 +52,11 @@ const DraftBody = z.object({
 	draft_id: z.string().optional(),
 });
 
+const UserDraftBody = z.object({
+	to: z.string().optional(), cc: z.string().optional(), bcc: z.string().optional(),
+	subject: z.string().optional(), body: z.string(), composer: z.record(z.string(), z.unknown()).optional(),
+});
+
 // -- Helpers --------------------------------------------------------
 
 function slugify(text: string) { // can return "" for non-alphanumeric input
@@ -569,9 +574,11 @@ async function receiveEmail(
 					// Never forward the raw body — only a small JSON summary.
 					ctx.waitUntil(fetch(url.toString(), {
 						method: "POST",
-						redirect: "error",
+						redirect: "manual",
 						headers: { "Content-Type": "application/json" },
 						body: JSON.stringify({ from: sender, to: recipient, subject, snippet }),
+					}).then(response => {
+						if (!response.ok) console.error("Webhook failed with HTTP", response.status);
 					}).catch((e) => console.error("Webhook failed:", (e as Error).message)));
 				} else {
 					console.error("Blocked unsafe webhook URL:", rule.webhook_url);
@@ -600,7 +607,8 @@ async function receiveEmail(
 const BatchBody = z.object({
 	ids: z.array(z.string()).min(1),
 	action: z.string().min(1),
-});
+	tags: z.array(z.string().max(50)).max(20).optional(),
+}).refine(body => body.action !== "set_tags" || body.tags !== undefined);
 
 const IngestBody = z.object({
 	source: z.string(),
@@ -628,7 +636,8 @@ app.get("/api/v1/inbox", async (c: AppContext) => {
 	const folder = c.req.query("folder");
 	const identity_id = c.req.query("identity_id");
 	const unread = boolQuery(c, "unread");
-	const opts = { source, folder, identity_id, unread, page: intQuery(c, "page"), limit: intQuery(c, "limit") };
+	const opts = { source, folder, identity_id, unread, page: intQuery(c, "page"), limit: intQuery(c, "limit"),
+		before: c.req.query("before"), beforeId: c.req.query("before_id") };
 	const emails = await (stub as any).listInbox(opts);
 	const totalCount = await stub.countInbox({ source, folder, identity_id, unread });
 	return c.json({ emails, totalCount });
@@ -654,6 +663,60 @@ app.get("/api/v1/threads/:threadId", async (c: AppContext) => {
 	return c.json(await (stub as any).getThreadEmails(c.req.param("threadId")!));
 });
 
+// User-scoped drafts are persisted in the same per-user DO as inbox messages,
+// so they can be resumed across devices without browser-local storage.
+app.post("/api/v1/drafts", async (c: AppContext) => {
+	const parsed = UserDraftBody.safeParse(await c.req.json());
+	if (!parsed.success) return c.json({ error: "Invalid draft" }, 400);
+	const userId = c.get("userId");
+	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
+	const id = crypto.randomUUID();
+	const { to = "", cc, bcc, subject = "", body, composer } = parsed.data;
+	const now = new Date().toISOString();
+	await stub.createEmail(Folders.DRAFT, {
+		id, subject, sender: userId, recipient: to, cc: cc || null, bcc: bcc || null,
+		date: now, body, text_body: body, snippet: body.slice(0, 200), thread_id: id,
+		source: "email", direction: "outbound", source_metadata: JSON.stringify({ composer }),
+	}, []);
+	return c.json({ id }, 201);
+});
+
+app.put("/api/v1/drafts/:id", async (c: AppContext) => {
+	const parsed = UserDraftBody.safeParse(await c.req.json());
+	if (!parsed.success) return c.json({ error: "Invalid draft" }, 400);
+	const userId = c.get("userId");
+	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
+	const { to = "", cc, bcc, subject = "", body, composer } = parsed.data;
+	const saved = await (stub as any).updateDraft(c.req.param("id"), {
+		subject, recipient: to, cc: cc || null, bcc: bcc || null, body, text_body: body,
+		snippet: body.slice(0, 200), source_metadata: JSON.stringify({ composer }), date: new Date().toISOString(),
+	});
+	if (!saved) return c.json({ error: "Draft not found" }, 404);
+	return c.json({ id: c.req.param("id") });
+});
+
+app.post("/api/v1/drafts/:id/claim", async (c: AppContext) => {
+	const parsed = z.object({ token: z.string().min(16) }).safeParse(await c.req.json());
+	if (!parsed.success) return c.json({ error: "Invalid claim" }, 400);
+	const userId = c.get("userId");
+	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
+	const claimed = await (stub as any).claimDraft(c.req.param("id"), parsed.data.token);
+	return claimed ? c.json({ claimed: true }) : c.json({ claimed: false }, 409);
+});
+
+app.delete("/api/v1/drafts/:id", async (c: AppContext) => {
+	const id = c.req.param("id")!;
+	const userId = c.get("userId");
+	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
+	const email = await stub.getEmail(id);
+	if (!email) return c.json({ error: "Draft not found" }, 404);
+	const folder = await stub.getFolders();
+	const draftFolder = folder.find((item) => item.id === Folders.DRAFT || item.name === Folders.DRAFT);
+	if (!draftFolder || email.folder_id !== draftFolder.id) return c.json({ error: "Draft not found" }, 404);
+	await stub.deleteEmail(id);
+	return c.body(null, 204);
+});
+
 // Folder listing (userId-keyed).
 app.get("/api/v1/folders/:folder/messages", async (c: AppContext) => {
 	const userId = c.get("userId");
@@ -676,7 +739,7 @@ app.get("/api/v1/starred", async (c: AppContext) => {
 app.get("/api/v1/sources", async (c: AppContext) => {
 	const userId = c.get("userId");
 	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
-	return c.json(await stub.sourceCounts());
+	return c.json(await stub.sourceCounts(c.req.query("folder")));
 });
 
 app.get("/api/v1/counts", async (c: AppContext) => {
@@ -705,7 +768,7 @@ app.post("/api/v1/batch", async (c: AppContext) => {
 	if (!parsed.success) return c.json({ error: "Invalid request body" }, 400);
 	const userId = c.get("userId");
 	const stub = c.env.COMMS.get(c.env.COMMS.idFromName(userId));
-	const result = await stub.batchOp(parsed.data.ids, parsed.data.action);
+	const result = await stub.batchOp(parsed.data.ids, parsed.data.action, parsed.data.tags);
 	const keys = (result as { deletedAttachmentKeys?: string[] }).deletedAttachmentKeys;
 	if (keys && keys.length > 0) await c.env.BUCKET.delete(keys);
 	return c.json(result);

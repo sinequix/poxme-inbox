@@ -176,6 +176,12 @@ const D1_FOLDER_TO_DO_FOLDER: Record<string, string> = {
 	archive: "archived",
 };
 
+function folderFilter(folder: string, parameter: string) {
+	if (folder === "draft" || folder === "drafts") return `IN (${parameter}, '${folder === "draft" ? "drafts" : "draft"}')`;
+	if (folder === "archive" || folder === "archived") return `IN (${parameter}, '${folder === "archive" ? "archived" : "archive"}')`;
+	return `IN (SELECT id FROM folders WHERE name = ${parameter} OR id = ${parameter})`;
+}
+
 export class CommsDO extends DurableObject<Env> {
 	declare __DURABLE_OBJECT_BRAND: never;
 	db: ReturnType<typeof drizzle>;
@@ -641,6 +647,34 @@ export class CommsDO extends DurableObject<Env> {
 		return emailAttachments;
 	}
 
+	async updateDraft(id: string, email: EmailData) {
+		const folder = this.db.select({ id: schema.folders.id }).from(schema.folders)
+			.where(or(eq(schema.folders.id, Folders.DRAFT), eq(schema.folders.name, Folders.DRAFT))).get();
+		if (!folder) throw new Error("Drafts folder not found");
+		const updated = this.ctx.storage.sql.exec(
+			`UPDATE emails SET recipient = ?1, cc = ?2, bcc = ?3, subject = ?4, body = ?5,
+			 text_body = ?6, snippet = ?7, source_metadata = ?8, date = ?9
+			 WHERE id = ?10 AND folder_id = ?11
+			 AND json_extract(source_metadata, '$.sendClaim') IS NULL RETURNING id`,
+			email.recipient, email.cc ?? null, email.bcc ?? null, email.subject, email.body,
+			email.text_body ?? null, email.snippet ?? null, email.source_metadata ?? null,
+			email.date, id, folder.id,
+		).toArray();
+		return updated.length ? this.getEmail(id) : null;
+	}
+
+	async claimDraft(id: string, token: string) {
+		const folder = this.db.select({ id: schema.folders.id }).from(schema.folders)
+			.where(or(eq(schema.folders.id, Folders.DRAFT), eq(schema.folders.name, Folders.DRAFT))).get();
+		if (!folder) return false;
+		const updated = this.ctx.storage.sql.exec(
+			`UPDATE emails SET source_metadata = json_set(COALESCE(source_metadata, '{}'), '$.sendClaim', ?1)
+			 WHERE id = ?2 AND folder_id = ?3 AND json_extract(source_metadata, '$.sendClaim') IS NULL RETURNING id`,
+			token, id, folder.id,
+		).toArray();
+		return updated.length > 0;
+	}
+
 	async getAttachment(id: string) {
 		return (
 			this.db
@@ -766,7 +800,7 @@ export class CommsDO extends DurableObject<Env> {
 		}
 		if (folder) {
 			const p = addParam(folder);
-			conditions.push(`${prefix}folder_id = (SELECT id FROM folders WHERE name = ${p} OR id = ${p} LIMIT 1)`);
+			conditions.push(`${prefix}folder_id ${folderFilter(folder, p)}`);
 		}
 		if (from) { const p = addParam(`%${clampTerm(from)}%`); conditions.push(`${prefix}sender LIKE ${p}`); }
 		if (to) { const p = addParam(`%${clampTerm(to)}%`); conditions.push(`(${prefix}recipient LIKE ${p} OR ${prefix}cc LIKE ${p} OR ${prefix}bcc LIKE ${p})`); }
@@ -1008,7 +1042,7 @@ export class CommsDO extends DurableObject<Env> {
 		if (folder) {
 			params.push(folder);
 			const p = `?${params.length}`;
-			conditions.push(`folder_id = (SELECT id FROM folders WHERE name = ${p} OR id = ${p} LIMIT 1)`);
+			conditions.push(`folder_id ${folderFilter(folder, p)}`);
 		}
 		if (identity_id) {
 			params.push(identity_id);
@@ -1025,12 +1059,17 @@ export class CommsDO extends DurableObject<Env> {
 		return { where, params };
 	}
 
-	async listInbox(options: { source?: string; folder?: string; identity_id?: string; starred?: boolean; unread?: boolean; page?: number; limit?: number } = {}) {
+	async listInbox(options: { source?: string; folder?: string; identity_id?: string; starred?: boolean; unread?: boolean; page?: number; limit?: number; before?: string; beforeId?: string } = {}) {
 		const { source, folder, identity_id, starred, unread, page = 1, limit: rawLimit = 25 } = options;
 		const limit = Math.min(Math.max(rawLimit, 1), 100);
 		const offset = (page - 1) * limit;
 
-		const { where, params } = this.#buildInboxConditions({ source, folder, identity_id, starred, unread });
+		let { where, params } = this.#buildInboxConditions({ source, folder, identity_id, starred, unread });
+		const received = "unixepoch(COALESCE(date, created_at))";
+		if (options.before) {
+			where += `${where ? " AND" : "WHERE"} (${received}, id) < (unixepoch(?${params.length + 1}), ?${params.length + 2})`;
+			params.push(options.before, options.beforeId ?? "");
+		}
 
 		const rows = [
 			...this.ctx.storage.sql.exec(
@@ -1040,7 +1079,7 @@ export class CommsDO extends DurableObject<Env> {
 					in_reply_to, email_references, has_attachments, tags,
 					SUBSTR(COALESCE(snippet, body), 1, 300) as snippet
 				 FROM emails ${where}
-				 ORDER BY COALESCE(created_at, date) DESC
+				 ORDER BY ${received} DESC, id DESC
 				 LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`,
 				...params, limit, offset,
 			),
@@ -1066,13 +1105,14 @@ export class CommsDO extends DurableObject<Env> {
 		return row?.total ?? 0;
 	}
 
-	async sourceCounts() {
+	async sourceCounts(folder?: string) {
 		const rows = [
 			...this.ctx.storage.sql.exec(
 				`SELECT source, COUNT(*) as count,
 					SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) as unread
 				 FROM emails
-				 GROUP BY source`,
+				 ${folder ? "WHERE folder_id = ?1" : ""}
+				 GROUP BY source`, ...(folder ? [folder] : []),
 			),
 		] as any[];
 		return rows.map((row) => ({
@@ -1280,7 +1320,7 @@ export class CommsDO extends DurableObject<Env> {
 		return { imported: cursor.rowsWritten > 0 };
 	}
 
-	async batchOp(ids: string[], action: string) {
+	async batchOp(ids: string[], action: string, tags?: string[]) {
 		if (ids.length === 0) return { action, count: 0 };
 
 		const placeholders = ids.map((_, i) => `?${i + 1}`).join(",");
@@ -1326,6 +1366,8 @@ export class CommsDO extends DurableObject<Env> {
 			);
 			this.ctx.storage.sql.exec(`DELETE FROM emails WHERE ${idIn}`, ...ids);
 			return { action, affected: ids, deletedAttachmentKeys };
+		} else if (action === "set_tags" && tags) {
+			this.ctx.storage.sql.exec(`UPDATE emails SET tags = ?${ids.length + 1} WHERE ${idIn}`, ...ids, JSON.stringify(tags));
 		} else if (action.startsWith("tag:") || action.startsWith("untag:")) {
 			const isTag = action.startsWith("tag:");
 			const tagValue = action.slice(isTag ? "tag:".length : "untag:".length);
