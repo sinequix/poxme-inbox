@@ -1,6 +1,6 @@
 # Hallazgos: máquinas de estado de poxme-inbox
 
-Modelos TLA+ comprobados con everystate 0.4.2 (checker nativo, sin Java). Los modelos describen los pasos del código, no el código línea a línea. Un contraejemplo es un bug solo si esos pasos existen en el código; si no, se descarta.
+Modelos TLA+ comprobados con everystate 0.4.2 (checker nativo, sin Java) sobre el commit `a83dd769a036a7ad27d603b67be9c2e865a09cc4`. Los modelos describen los pasos del código, no el código línea a línea. Un contraejemplo es un bug solo si esos pasos existen en el código; si no, se descarta.
 
 No se tocó código de producto. Los arreglos quedan como propuesta.
 
