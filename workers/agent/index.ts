@@ -3,22 +3,12 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { AIChatAgent } from "@cloudflare/ai-chat";
-import {
-	streamText,
-	generateText,
-	convertToModelMessages,
-	stepCountIs,
-} from "ai";
-import { createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
-import type { EmailFull, EmailMetadata } from "../lib/schemas";
-import { verifyDraft, isPromptInjection } from "../lib/ai";
-import { getAiModels } from "../lib/ai-config";
 import {
-	getCommsStub,
-	stripHtmlToText,
-	textToHtml,
-} from "../lib/email-helpers";
+	INBOX_LLM_UNAVAILABLE_MESSAGE,
+	isInboxLlmEnabled,
+	resolveInboxChatModel,
+} from "../lib/llm-router";
 import {
 	toolListEmails,
 	toolGetEmail,
@@ -278,24 +268,19 @@ export class EmailAgent extends AIChatAgent<any> {
 		await this.ctx.storage.deleteAll();
 	}
 
-	async onChatMessage(onFinish: any) {
+	async onChatMessage(_onFinish: any) {
 		const env = this.env as Env;
-		const mailboxId = this.name;
-		const workersai = createWorkersAI({ binding: env.AI });
-		const models = getAiModels(env);
-		const tools = createEmailTools(env, mailboxId);
-		const systemPrompt = await getSystemPrompt(env, mailboxId);
-
-		const result = streamText({
-			model: workersai(models.chat),
-			system: systemPrompt,
-			messages: await convertToModelMessages(this.messages),
-			tools,
-			stopWhen: stepCountIs(5),
-			onFinish,
-		});
-
-		return result.toUIMessageStreamResponse();
+		const route = resolveInboxChatModel(env);
+		if (!route.ok) {
+			return Response.json(
+				{ error: "llm_router_unavailable", message: route.message },
+				{ status: 503 },
+			);
+		}
+		return Response.json(
+			{ error: "llm_router_unavailable", message: INBOX_LLM_UNAVAILABLE_MESSAGE },
+			{ status: 503 },
+		);
 	}
 
 	/**
@@ -339,224 +324,29 @@ export class EmailAgent extends AIChatAgent<any> {
 		subject: string;
 		threadId: string;
 	}) {
-		const env = this.env as Env;
-		const workersai = createWorkersAI({ binding: env.AI });
-		const models = getAiModels(env);
-		const tools = createEmailTools(env, emailData.mailboxId);
-		const systemPrompt = await getSystemPrompt(env, emailData.mailboxId);
-
-		// Pre-read the email and thread so the agent has full context
-		// without needing to waste tool calls discovering it
-		const stub = getCommsStub(env, emailData.mailboxId);
-
-		let emailBody = "";
-		let threadContext = "";
-		try {
-			const email = (await stub.getEmail(emailData.emailId)) as EmailFull | null;
-			if (email?.body) {
-				const isInjection = await isPromptInjection(env.AI, email.body, models.injection);
-				if (isInjection) {
-					console.warn("Skipping auto-draft due to detected prompt injection:", emailData.emailId);
-					
-					// Log to agent chat so the user knows why it skipped
-					const newMessages = [
-						{
-							id: crypto.randomUUID(),
-							role: "user" as const,
-							content: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"`,
-							createdAt: new Date(),
-							parts: [{ type: "text" as const, text: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"` }],
-						},
-						{
-							id: crypto.randomUUID(),
-							role: "assistant" as const,
-							content: "⚠️ Blocked auto-draft creation: the email appears to contain prompt injection or malicious instructions.",
-							createdAt: new Date(),
-							parts: [{ type: "text" as const, text: "⚠️ Blocked auto-draft creation: the email appears to contain prompt injection or malicious instructions." }],
-						},
-					];
-					await this.persistMessages([...this.messages, ...newMessages]);
-					
-					return;
-				}
-				
-				emailBody = stripHtmlToText(email.body);
-			}
-
-		// Load thread for conversation context
-		const threadEmails = (await stub.getEmails({ thread_id: emailData.threadId })) as EmailMetadata[];
-		if (threadEmails.length > 1) {
-			const fullThread = await Promise.all(
-				threadEmails.map(async (e) => {
-					const full = (await stub.getEmail(e.id)) as EmailFull | null;
-					const text = full?.body ? stripHtmlToText(full.body) : "";
-					return { id: e.id, sender: e.sender, recipient: e.recipient, subject: e.subject, date: e.date, folder_id: e.folder_id, body_text: text };
-				}),
-			);
-			fullThread.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-			threadContext = fullThread
-				.map((e) => `[${e.date}] ${e.sender} → ${e.recipient} (${e.folder_id}): ${e.body_text.substring(0, 500)}`)
-				.join("\n\n");
-
-			// Scan thread context for prompt injection too -- an attacker
-			// could plant an injection in an earlier email in the thread
-			// that gets included in the agent's prompt.
-			if (threadContext) {
-				const threadInjection = await isPromptInjection(env.AI, threadContext, models.injection);
-				if (threadInjection) {
-					console.warn("Skipping auto-draft due to prompt injection in thread context:", emailData.threadId);
-					const newMessages = [
-						{
-							id: crypto.randomUUID(),
-							role: "user" as const,
-							content: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"`,
-							createdAt: new Date(),
-							parts: [{ type: "text" as const, text: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"` }],
-						},
-						{
-							id: crypto.randomUUID(),
-							role: "assistant" as const,
-							content: "Blocked auto-draft creation: the thread context appears to contain prompt injection or malicious instructions.",
-							createdAt: new Date(),
-							parts: [{ type: "text" as const, text: "Blocked auto-draft creation: the thread context appears to contain prompt injection or malicious instructions." }],
-						},
-					];
-					await this.persistMessages([...this.messages, ...newMessages]);
-					return;
-				}
-			}
-		}
-		} catch (e) {
-			console.warn("Pre-read failed, agent will use tools:", (e as Error).message);
-		}
-
-		let autoPrompt = `A new email just arrived. Draft an appropriate response using draft_reply.
-
-Email details:
-- Mailbox: ${emailData.mailboxId}
-- Email ID: ${emailData.emailId}
-- From: ${emailData.sender}
-- Subject: ${emailData.subject}
-- Thread ID: ${emailData.threadId}
-
-Email body:
-${emailBody || "(could not pre-read — use get_email to read it)"}`;
-
-		if (threadContext) {
-			autoPrompt += `
-
-Full thread history (${emailData.threadId}):
-${threadContext}`;
-		} else {
-			autoPrompt += `
-
-This is the first message in the thread (no prior conversation).`;
-		}
-
-		autoPrompt += `
-
-Based on the email content and thread context above, draft a reply using draft_reply. If you need more context, use get_thread with thread ID "${emailData.threadId}".`;
-
-		// Fresh context for auto-draft -- don't include prior chat history
-		// to avoid confusing the model with old messages and tool calls
-		const messages = [
-			{
-				role: "user" as const,
-				content: autoPrompt,
-				parts: [{ type: "text" as const, text: autoPrompt }],
-				createdAt: new Date(),
-			},
-		];
-
-		try {
-			const result = await generateText({
-				model: workersai(models.chat),
-				system: systemPrompt,
-				messages: await convertToModelMessages(messages),
-				tools,
-				stopWhen: stepCountIs(5),
-			});
-
-			// Check if draft_reply was called (saves to Drafts as side effect).
-			// If NOT, save the agent's text response as a draft directly.
-			const draftToolCalled = result.steps.some((step) =>
-				step.toolCalls.some((tc) => tc.toolName === "draft_reply" || tc.toolName === "draft_email"),
-			);
-
-			if (!draftToolCalled && result.text.trim()) {
-				// Model generated a draft inline as text -- verify with AI
-				const sanitizedText = await verifyDraft(env.AI, result.text.trim(), models.verify);
-				if (!sanitizedText) {
-					// Inline text was entirely agent commentary, skip
-				} else {
-					const draftId = crypto.randomUUID();
-					const draftStub = getCommsStub(env, emailData.mailboxId);
-					const reSubject = emailData.subject.startsWith("Re:")
-						? emailData.subject
-						: `Re: ${emailData.subject}`;
-					await draftStub.createEmail(
-						Folders.DRAFT,
-						{
-							id: draftId,
-							subject: reSubject,
-							sender: emailData.mailboxId.toLowerCase(),
-							recipient: emailData.sender.toLowerCase(),
-							date: new Date().toISOString(),
-						// verifyDraft may return plain text or HTML depending on its
-						// code path. Only wrap in textToHtml if it's plain text.
-						body: /<[a-z][\s\S]*>/i.test(sanitizedText)
-							? sanitizedText
-							: textToHtml(sanitizedText),
-						in_reply_to: emailData.emailId,
-							email_references: null,
-							thread_id: emailData.threadId,
-						},
-						[],
-					);
-					// Inline text saved as draft
-				}
-			}
-
-			// Persist the conversation into the agent's chat history
-			// If it called the tool, we just log a simple success message so the chat isn't cluttered
-			// with conversational slop.
-			const assistantText = draftToolCalled 
-				? `Created draft reply to ${emailData.sender}.`
-				: result.text;
-
+		if (!isInboxLlmEnabled()) {
+			const skipped = INBOX_LLM_UNAVAILABLE_MESSAGE;
 			const newMessages = [
 				{
 					id: crypto.randomUUID(),
 					role: "user" as const,
 					content: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"`,
 					createdAt: new Date(),
-					parts: [
-						{
-							type: "text" as const,
-							text: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"`,
-						},
-					],
+					parts: [{ type: "text" as const, text: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"` }],
 				},
 				{
 					id: crypto.randomUUID(),
 					role: "assistant" as const,
-					content: assistantText,
+					content: skipped,
 					createdAt: new Date(),
-					parts: [
-						{
-							type: "text" as const,
-							text: assistantText,
-						},
-					],
+					parts: [{ type: "text" as const, text: skipped }],
 				},
 			];
-
 			await this.persistMessages([...this.messages, ...newMessages]);
-
-			return { status: "draft_generated", text: result.text };
-		} catch (e) {
-			console.error("Auto-draft failed:", (e as Error).message);
-			return { status: "error", error: (e as Error).message };
+			return { status: "skipped", reason: "llm_router_unavailable" };
 		}
+
+		// Replacement router hook: restore auto-draft generation here.
+		return { status: "skipped", reason: "llm_router_unavailable" };
 	}
 }

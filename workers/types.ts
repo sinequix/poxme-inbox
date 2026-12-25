@@ -13,7 +13,7 @@ export interface Env extends Cloudflare.Env {
 	// Shared secret trusting internal calls from the api-worker service binding.
 	INTERNAL_SECRET?: string;
 
-	// Overridable Workers AI model IDs (see workers/lib/ai-config.ts).
+	// Overridable model IDs for the replacement inbox LLM router.
 	AI_MODEL_CHAT?: string;
 	AI_MODEL_INJECTION?: string;
 	AI_MODEL_VERIFY?: string;
