@@ -7,7 +7,6 @@ import { z } from "zod";
 import {
 	INBOX_LLM_UNAVAILABLE_MESSAGE,
 	isInboxLlmEnabled,
-	resolveInboxChatModel,
 } from "../lib/llm-router";
 import {
 	toolListEmails,
@@ -269,14 +268,6 @@ export class EmailAgent extends AIChatAgent<any> {
 	}
 
 	async onChatMessage(_onFinish: any) {
-		const env = this.env as Env;
-		const route = resolveInboxChatModel(env);
-		if (!route.ok) {
-			return Response.json(
-				{ error: "llm_router_unavailable", message: route.message },
-				{ status: 503 },
-			);
-		}
 		return Response.json(
 			{ error: "llm_router_unavailable", message: INBOX_LLM_UNAVAILABLE_MESSAGE },
 			{ status: 503 },
@@ -325,28 +316,12 @@ export class EmailAgent extends AIChatAgent<any> {
 		threadId: string;
 	}) {
 		if (!isInboxLlmEnabled()) {
-			const skipped = INBOX_LLM_UNAVAILABLE_MESSAGE;
-			const newMessages = [
-				{
-					id: crypto.randomUUID(),
-					role: "user" as const,
-					content: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"`,
-					createdAt: new Date(),
-					parts: [{ type: "text" as const, text: `[Auto-triggered] New email from ${emailData.sender}: "${emailData.subject}"` }],
-				},
-				{
-					id: crypto.randomUUID(),
-					role: "assistant" as const,
-					content: skipped,
-					createdAt: new Date(),
-					parts: [{ type: "text" as const, text: skipped }],
-				},
-			];
-			await this.persistMessages([...this.messages, ...newMessages]);
+			console.warn("Skipping auto-draft while the inbox LLM router is offline:", emailData.emailId);
 			return { status: "skipped", reason: "llm_router_unavailable" };
 		}
 
 		// Replacement router hook: restore auto-draft generation here.
-		return { status: "skipped", reason: "llm_router_unavailable" };
+		console.warn("Inbox LLM router is enabled but auto-draft is not implemented:", emailData.emailId);
+		return { status: "skipped", reason: "llm_router_unimplemented" };
 	}
 }

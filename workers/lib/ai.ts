@@ -5,9 +5,11 @@
 /**
  * Email security and quality helpers.
  *
- * Workers AI calls are disabled. isPromptInjection skips the remote scanner
- * and verifyDraft returns the original body so send/draft flows stay intact.
- * Reconnect these helpers to the replacement LLM router instead of env.AI.
+ * Workers AI calls are disabled. While the replacement router is offline,
+ * isPromptInjection skips the remote scanner and verifyDraft returns the
+ * original body so send/draft flows stay intact. If the router flag is turned
+ * on before those helpers are implemented, they fail closed instead of
+ * silently skipping verification.
  */
 
 import { stripHtmlToText } from "./email-helpers";
@@ -27,8 +29,8 @@ export async function isPromptInjection(
 		return false;
 	}
 
-	// Replacement router hook: run the injection classifier here.
-	return false;
+	// Fail closed until the replacement router implements the classifier.
+	return true;
 }
 
 export async function verifyDraft(
@@ -38,6 +40,5 @@ export async function verifyDraft(
 	if (!body || !body.trim()) return body;
 	if (!isInboxLlmEnabled()) return body;
 
-	// Replacement router hook: proofread the draft through the new model.
-	return body;
+	throw new Error("Inbox LLM router is enabled but draft verification is not implemented.");
 }

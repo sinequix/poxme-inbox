@@ -8,8 +8,7 @@
     "products": [
       "Workers",
       "Durable Objects",
-      "R2",
-      "LLM router (Workers AI disabled)"
+      "R2"
     ],
     "bindings": {
       "DOMAINS": {

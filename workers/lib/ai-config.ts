@@ -2,8 +2,9 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Model IDs reserved for the replacement inbox LLM router.
+// Placeholder model IDs kept from the previous Workers AI defaults.
 // Workers AI is disabled; these values are not sent to Cloudflare inference.
+// Replace them when the new router is connected.
 //
 // Override by setting AI_MODEL_CHAT / AI_MODEL_INJECTION / AI_MODEL_VERIFY in
 // wrangler.jsonc `vars` (or as secrets) once the new router is connected.
@@ -19,9 +20,9 @@ export interface AiModels {
 	verify: string;
 }
 
-const DEFAULT_CHAT = "openai/gpt-5-mini";
-const DEFAULT_INJECTION = "openai/gpt-5-mini";
-const DEFAULT_VERIFY = "openai/gpt-5-mini";
+const DEFAULT_CHAT = "@cf/moonshotai/kimi-k2.5";
+const DEFAULT_INJECTION = "@cf/meta/llama-3.2-3b-instruct";
+const DEFAULT_VERIFY = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
 export function getAiModels(env: Env): AiModels {
 	return {
