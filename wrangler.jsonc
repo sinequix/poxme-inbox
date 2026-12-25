@@ -23,8 +23,8 @@
 		// MCP_ENABLED and AGENT_WEBSOCKET_ENABLED intentionally remain unset.
 		// Do not enable them until DO names and all mailbox tool arguments are
 		// enforced against the authenticated Logto subject.
-		// Workers-AI model IDs are overridable via AI_MODEL_CHAT / AI_MODEL_INJECTION /
-		// AI_MODEL_VERIFY (see workers/lib/ai-config.ts). Defaults are current as of 2026-07.
+		// Inbox LLM model IDs remain overridable via AI_MODEL_CHAT / AI_MODEL_INJECTION /
+		// AI_MODEL_VERIFY for the replacement router (see workers/lib/ai-config.ts).
 	},
 	"send_email": [
 		{
@@ -46,9 +46,6 @@
 			"database_id": "34a5f51e-305e-4bbe-b0d3-bee9b4d4e43f"
 		}
 	],
-	"ai": {
-		"binding": "AI"
-	},
 	"durable_objects": {
 		"bindings": [
 			{

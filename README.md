@@ -44,6 +44,7 @@ Inbound delivery uses the envelope recipient (`message.to`). The worker looks th
 - Mailboxes are per pox.me user (`CommsDO`), not one Durable Object per header address.
 - Delivery is mirrored into the pox.me D1 `emails` table.
 - The agent and MCP endpoints stay disabled until they enforce the signed-in user.
+- Workers AI is disabled. Inbox chat, auto-draft, injection scanning, and draft verification wait for a replacement LLM router. Mail delivery and storage are unchanged.
 
 Copyright headers and the Apache-2.0 license from the original project stay in place.
 
