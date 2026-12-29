@@ -1,0 +1,3 @@
+{"state":{"imported":[],"cursorTs":0,"cursorId":0,"done":false}}
+{"action":"Advance","state":{"imported":[1,2],"cursorTs":2,"cursorId":2,"done":false}}
+{"action":"Advance","state":{"imported":[1,2],"cursorTs":2,"cursorId":2,"done":true}}

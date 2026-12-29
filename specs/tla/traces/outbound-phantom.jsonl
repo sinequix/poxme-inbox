@@ -1,0 +1,4 @@
+{"state":{"sent":0,"recorded":0,"accepted":0,"inflight":0,"replies":0,"told":false,"seen":false,"passed":0,"quotaUsed":0,"errorShown":false}}
+{"action":"Invoke","state":{"sent":1,"recorded":1,"accepted":0,"inflight":1,"replies":1,"told":false,"seen":true,"passed":0,"quotaUsed":0,"errorShown":false}}
+{"action":"Fail","state":{"sent":1,"recorded":1,"accepted":0,"inflight":0,"replies":1,"told":false,"seen":true,"passed":0,"quotaUsed":0,"errorShown":false}}
+{"action":"Receive","state":{"sent":1,"recorded":1,"accepted":0,"inflight":0,"replies":0,"told":true,"seen":true,"passed":0,"quotaUsed":0,"errorShown":false}}
